@@ -264,8 +264,10 @@ class Handler(BaseHTTPRequestHandler):
                 from . import parse_design
                 self._send(200, parse_design(data).to_dict())
             elif self.path == '/api/import-certificate':
-                # Only strict JSON parsing happens here. This object is still
-                # unverified and must go through the independent worker.
+                # Reject unsupported values before a browser can turn 16.0 into
+                # 16 on re-serialization. The worker must still verify the proof.
+                from .verifier import _bounded_record
+                _bounded_record(data)
                 self._send(200, data)
             elif self.path == '/api/import-catalog':
                 from .catalog import parse_catalog

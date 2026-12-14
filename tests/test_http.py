@@ -202,6 +202,18 @@ class HTTPTests(unittest.TestCase):
         finally:
             jobs.close()
 
+    def test_import_checks_exact_types_before_browser_round_trip(self):
+        endpoint = '/api/import-certificate'
+        original = analyze(make_design(2, '1/100', '1'))
+        self.assertEqual(original['corner_count'], 16)
+        for token in ['16.0', '16.000000000000000001', '1.6e1']:
+            with self.subTest(token=token):
+                raw = json.dumps(original).replace('"corner_count": 16', '"corner_count": ' + token)
+                status, error = self.request('POST', endpoint, raw)
+                self.assertEqual(status, 400)
+                self.assertIn('unsupported JSON value', error['error'])
+        self.assertEqual(self.request('POST', endpoint, json.dumps(original)), (200, original))
+
     def test_raw_imports_preserve_strict_json_and_cli_parity(self):
         design = make_design(2, '0', '1')
         certificate = analyze(design)

@@ -46,6 +46,21 @@ jobs:
       - name: Exercise production frontend state and exact input behavior
         run: node --test tests/frontend.test.cjs
 
+      - name: Check the workbench and failed certificate import in Chrome
+        run: |
+          npm install --prefix "$RUNNER_TEMP/ladder-ui" --no-save --no-audit --ignore-scripts playwright-core@1.56.1
+          PYTHONPATH=src python3 -m ladderproof serve &
+          server=$!
+          trap 'kill "$server"' EXIT
+          curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8766/ -o /dev/null
+          NODE_PATH="$RUNNER_TEMP/ladder-ui/node_modules" node tests/browser.cjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ladderproof-catalog
+          path: work/screens/*.png
+          retention-days: 7
+
   distribution:
     timeout-minutes: 10
     runs-on: ubuntu-latest
