@@ -3,8 +3,8 @@
 **The code rises. The voltage falls.**
 
 Find the exact resistor assignment that makes an ideal R-2R digital-to-analog
-converter step backward. Inspect the circuit, export its result, and recheck every
-admitted corner with an independent verifier.
+converter step backward. Then choose which resistors need tighter tolerances,
+export the circuit bounds and independently recheck every admitted corner.
 
 [Verify a result](#verify-the-included-results-without-installing) · [Open the workbench](#try-the-complete-workflow) · [Choose component tolerances](#choose-a-tolerance-allocation) · [Model and assumptions](#model-and-limits)
 
@@ -19,11 +19,10 @@ its detail use the same physical resistor assignment. These are exact ideal
 circuit calculations, not hardware measurements.
 [Exact data, resistor values and reproduction](docs/presentation/README.md).
 
-- **Independent ±5% intervals:** worst adjacent step −269227/7660721 V. A decrease is attainable.
-- **Independent ±1% intervals:** worst adjacent step 186147971/34016602567 V. Every admitted adjacent step is positive.
-
-The verifier checks all 4,096 corners for each model. The two cases use their own
-attaining assignments; they are not measurements of one physical device.
+[Tightening four of twelve resistors](#choose-a-tolerance-allocation) to ±1%
+raises the minimum to **+1.923 mV**. Tightening all twelve gives **+5.472 mV**.
+Each minimum is rounded here and comes from its own attaining assignment.
+The verifier checks all 4,096 corners of each model.
 
 [Inspect the complete circuit workbench](docs/workbench.jpg), including the
 attaining resistor assignment, or read the [verification record](docs/verification.md).
@@ -66,55 +65,75 @@ The browser application listens on the local loopback address. Use the terminal'
 
 Edit the generated JSON to enter measured ranges or different nominal values for individual components. All numbers are exact strings such as `"2000"`, `"1999.125"` or `"15992/8"`. Certificate export normalizes them to reduced fractions; no binary floating-point values enter the analysis. Existing files are protected unless `--force` is supplied. A refused or interrupted computation cannot replace an earlier output even with `--force`. If interruption happens during the final atomic publication, the CLI asks you to check whether the complete new file was already written.
 
-The six-bit examples in [examples/](examples/) demonstrate a real distinction: at independent ±5% resistance variation, a 31→32 decrease is attainable; at ±1%, every modeled adjacent step remains positive. At a 1 V reference the exact minimum steps are respectively `-269227/7660721 V` and `186147971/34016602567 V`. These are reproducible synthetic circuit calculations, not measurements from hardware.
-
 ## Choose a tolerance allocation
 
-In the local workbench, choose **Allocate tolerances**, then **Load 2-bit example**.
-Edit each resistor's listed tolerance fractions and additive costs, set the exact
-minimum voltage step and search limit, and select **Search catalog**. An optimal
-selection can be independently verified and brought into the existing workbench
-for certificate export or comparison. **Use current design** snapshots the current
-nominal values and reference. Changes to the design after that snapshot do not
-change the catalog; select it again to refresh the snapshot.
+**Which four resistors prevent a backward step?** Start with the
+[six-bit catalog](examples/six-bit-catalog.json). Every part offers ±5% at
+zero cost or ±1% at one unit. Require a minimum step of 0 V. Flat steps would
+qualify, but the optimum actually leaves a positive margin.
 
-**Save catalog** stores that complete snapshot, every tolerance/cost option and
-the exact threshold in the existing CLI request format. **Open catalog** restores
-these inputs without changing the current design or certificate; search again
-to establish a result. Invalid or superseded imports retain current work. Saved
-DNL thresholds retain their normalized LSB units rather than becoming volts.
-Search limits are operational settings and are not included in the request file.
-The saved file can also be passed directly to `ladderproof catalog`.
+| Part IDs | Selected tolerance | Cost per part |
+| --- | ---: | ---: |
+| B0, B1, S0, S1 | ±1% | 1 |
+| B2, B3, B4, B5, S2, S3, S4, T | ±5% | 0 |
 
-![Desktop finite-catalog result for the synthetic two-bit example: cost 2 units and exact minimum step 151/731 V](docs/catalog-desktop.jpg)
+This costs **4 units** versus 12 for tightening every part. At a 1 V reference,
+the worst step is **151177027/78625532039 V** (about **+1.923 mV**) at
+31 → 32. These synthetic costs count precision parts. They say nothing about
+prices, manufacturing yield or switching glitches.
 
-The synthetic example searches a finite set of ideal resistor intervals. Its costs are arbitrary additive units.
+### Run the six-bit search
 
-![Phone view of the two-bit catalog editor with tolerance and cost fields](docs/catalog-phone.jpg)
-
-A finite catalog can trade user-defined component cost against a required exact
-minimum step. The bundled synthetic two-bit example offers independent ±10% or
-±1% per resistor and requires at least 1/5 V at a 1 V reference:
+From the source directory, use Python 3.11 or newer. Choose fresh filenames.
 
 ```sh
-.venv/bin/ladderproof catalog examples/tolerance-catalog.json --output selection.json
-.venv/bin/ladderproof choose selection.json --output chosen-certificate.json
-.venv/bin/ladderproof verify chosen-certificate.json
+PYTHONPATH=src python3 -m ladderproof catalog examples/six-bit-catalog.json --max-designs 4096 --output result.json
+PYTHONPATH=src python3 -m ladderproof choose result.json --output selected.json
+PYTHONPATH=src python3 -m ladderproof compare examples/six-bit-five-percent.certificate.json selected.json
 ```
 
-The optimum tightens B1 and S0 for total cost 2, versus cost 4 for tightening every
-component. Its exact worst step is 151/731 V; the all-loose baseline is 68/409 V
-and misses the constraint. These are declared synthetic cost units and ideal
-resistor intervals, not part prices or a physical device guarantee.
+Look for `status` equal to `optimal` and `selection.cost` equal to `"4"` in
+`result.json`. The comparison independently checks the baseline and selection.
+It shows the minimum step rising by about 37.07 mV. To check the **minimum
+cost**, rerun the catalog search. The selected certificate alone proves only
+the circuit bounds.
 
-Search uses exact cost order and complete independent circuit verification. It
-returns `optimal`, `infeasible` only after exhausting the catalog, or `unfinished`
-when its candidate/corner/deadline budget stops. The default candidate limit is
-128; use `--max-designs` / `--max-corner-solves` explicitly for larger work.
-An unfinished search exits 3 and cannot replace an existing file. Reopen the
-chosen certificate in the existing workbench, or compare it to a baseline using
-`ladderproof compare`. The [catalog contract](docs/contracts.md#finite-tolerance-catalog)
-explains exact input, normalized DNL constraints and saved-report verification.
+The search considers 764 of 4,096 combinations in increasing cost and index
+order. Two get a full analysis and independent replay. For each of the other
+762, both evaluators confirm one step below the requirement. A separate
+[Kirchhoff current-balance test](tests/test_exact_search.py) checks every
+earlier choice. See the [derivation](docs/model.md#eliminating-a-catalog-choice)
+and [work counts](docs/verification.md#six-bit-catalog).
+
+### Use the browser
+
+1. In the six-bit workbench, select **±5%**, **Analyze every corner**, then
+   **Keep as comparison baseline**.
+2. Under **Allocate tolerances**, select **Use current design**. This snapshots
+   the reference and nominal values. Catalog options replace the interval
+   bounds. Open **Edit tolerances and costs** to change them.
+3. Select **Search catalog**. Inspect the groups of selected parts, then
+   **Verify and use selected certificate** and **Verify comparison**.
+
+Edits in the main workbench leave the catalog snapshot intact. Select **Use
+current design** again to refresh it. **Save catalog** and **Open catalog**
+preserve the exact snapshot, options and threshold, including DNL units. The
+search limits are separate. The saved file also works with `ladderproof catalog`.
+
+**Load 2-bit example** offers a shorter exercise. At 1 V it requires at least
+1/5 V per step, with ±10% or ±1% options. Tightening B1 and S0 costs 2 units
+and raises the minimum from 68/409 V to 151/731 V.
+[Request file](examples/tolerance-catalog.json) · Earlier workbench views
+[desktop](docs/catalog-desktop.jpg) and [phone](docs/catalog-phone.jpg).
+
+### If the search stops
+
+The CLI defaults to 128 candidates. The browser preset admits up to 4,096.
+A candidate, corner or time limit gives `unfinished` and no selection.
+Retry the CLI with `--max-designs 4096`, or use `--seconds 60` for a longer
+deadline. An unfinished CLI search exits 3 and protects existing output files.
+Only an exhausted catalog can give `infeasible`.
+[Exact limits and report fields](docs/contracts.md#finite-tolerance-catalog).
 
 ## Model and limits
 
@@ -124,9 +143,9 @@ This is a small electrical analysis application, with an installed CLI and a loc
 
 ## What the application computes
 
-The nodal solver performs exact Gaussian elimination at every unique tolerance-box corner. Code steps compare **the same physical resistor assignment** on both sides. Every resistor has its own coordinate; fixed intervals do not add redundant corners. The largest admitted ladder has 12 resistors and 4,096 corners. Per-code voltage bounds and every adjacent-step bound include the lowest-mask endpoint witness that attains them.
+The nodal solver evaluates exact tridiagonal cofactors at every unique tolerance-box corner. Code steps compare **the same physical resistor assignment** on both sides. Every resistor has its own coordinate; fixed intervals do not add redundant corners. The largest admitted ladder has 12 resistors and 4,096 corners. Per-code voltage bounds and every adjacent-step bound include the lowest-mask endpoint witness that attains them.
 
-The verifier uses independent backward Thevenin reductions, not the nodal solver. It re-enumerates all corners and recomputes all bounds, nominal values and witnesses. It validates global claims instead of only checking that the single adverse example is attainable. The exported record is a replayable computation certificate, not a succinct formal proof or cryptographic attestation.
+The verifier uses independent backward Thevenin reductions. It re-enumerates all corners and recomputes all bounds, nominal values and witnesses. It validates global claims instead of only checking that the single adverse example is attainable. The exported record is a replayable computation certificate, not a succinct formal proof or cryptographic attestation.
 
 The method and DAC architecture are established. The contribution here is bounded exact implementation, explicit component assumptions, inspectable attained transitions, complete independent verification and the usable analysis/edit/export workflow. [Model references](docs/references.md) explain the circuit analysis and exact bounds; this project is not a SPICE replacement.
 

@@ -70,36 +70,94 @@ $('certificate-file').addEventListener('change',async event=>{const file=event.t
 $('baseline').addEventListener('click',()=>{if(!state.certificate)return;state.baseline=clone(state.certificate);$('baseline-note').textContent=`Baseline retained: ${state.baseline.design.title}, smallest step ${state.baseline.results.worst_transition.step} V. Change bounds, analyze again, then verify the comparison.`;$('comparison').hidden=true;controls();message('Comparison baseline retained with its exact design and complete certificate.');});
 $('compare').addEventListener('click',()=>{if(!state.baseline||!state.certificate)return;run('compare',{before:state.baseline,after:state.certificate},result=>{if(result.status!=='verified-comparison')throw Error('Comparison verification did not complete.');const element=$('comparison');element.hidden=false;element.replaceChildren();for(const text of [`Both certificates independently verified.`, `Baseline minimum: ${result.before.worst_transition.step} V (${result.before.nondecreasing?'nondecreasing':'decrease possible'}).`,`Current minimum: ${result.after.worst_transition.step} V (${result.after.nondecreasing?'nondecreasing':'decrease possible'}).`,`Exact minimum-step change: ${result.minimum_step_change_volts} V.`]){const p=document.createElement('p');p.textContent=text;element.append(p);}message('Comparison complete. Both certificates were independently recomputed.');});});
 for(const [id,chart]of [['transfer-tab','transfer'],['steps-tab','steps']])$(id).addEventListener('click',()=>{state.chart=chart;for(const name of ['transfer-tab','steps-tab']){const active=name===id;$(name).classList.toggle('selected',active);$(name).setAttribute('aria-pressed',String(active));}plot();});
-// Catalog choices are a snapshot: subsequent design edits invalidate the result.
+// The catalog owns a snapshot. Editing its options invalidates its selection.
 const catalogState={request:null,result:null,revision:0};
 function catalogClear(text='Catalog changed. Search again to obtain a result.'){
   catalogState.revision++;
   catalogState.result=null;$('catalog-result').hidden=true;$('catalog-status').textContent=text;
   if(state.pending)cancelWork('Inputs changed. The running computation was cancelled.');
 }
-function catalogRender(){
-  const root=$('catalog-parts');root.replaceChildren();
-  catalogState.request.catalog.forEach((part,partIndex)=>{
-    const box=document.createElement('div');box.className='catalog-part';const heading=document.createElement('h3');heading.textContent=part.id;box.append(heading);
-    part.options.forEach((option,index)=>{
-      const row=document.createElement('div');row.className='catalog-option';
-      for(const [key,label] of [['tolerance','Tolerance / fraction'],['cost','Cost / units']]){
-        const wrapper=document.createElement('label');const caption=document.createElement('span');caption.textContent=label;if(index>0)caption.className='sr-only';wrapper.append(caption);const input=document.createElement('input');input.value=option[key];input.maxLength=80;input.spellcheck=false;input.setAttribute('aria-label',`${part.id} option ${index+1} ${label}`);input.addEventListener('input',()=>{option[key]=input.value.trim();catalogClear();});wrapper.append(input);row.append(wrapper);
+function catalogRender(focusPart, focusIndex) {
+  const parts = catalogState.request.catalog;
+  const count = parts.reduce((n, part) => n * part.options.length, 1);
+  $('catalog-options-summary').textContent = `Edit tolerances and costs · ${count.toLocaleString()} combinations`;
+  const root = $('catalog-parts');
+  root.replaceChildren();
+  let target;
+  parts.forEach((part, partIndex) => {
+    const box = document.createElement('div');
+    box.className = 'catalog-part';
+    const heading = document.createElement('h3');
+    heading.textContent = part.id;
+    box.append(heading);
+    part.options.forEach((option, index) => {
+      const row = document.createElement('div');
+      row.className = 'catalog-option';
+      for (const [key, label] of [['tolerance', 'Tolerance / fraction'], ['cost', 'Cost / units']]) {
+        const wrapper = document.createElement('label');
+        const caption = document.createElement('span');
+        caption.textContent = label;
+        if (index > 0) caption.className = 'sr-only';
+        const input = document.createElement('input');
+        input.value = option[key];
+        input.maxLength = 80;
+        input.spellcheck = false;
+        input.setAttribute('aria-label', `${part.id} option ${index + 1} ${label}`);
+        input.addEventListener('input', () => {
+          option[key] = input.value.trim();
+          catalogClear();
+        });
+        if (partIndex === focusPart && index === focusIndex && key === 'tolerance') target = input;
+        wrapper.append(caption, input);
+        row.append(wrapper);
       }
-      const remove=document.createElement('button');remove.textContent='×';remove.title=`Remove ${part.id} option ${index+1}`;remove.setAttribute('aria-label',`Remove ${part.id} option ${index+1}`);remove.disabled=part.options.length===1;remove.addEventListener('click',()=>{part.options.splice(index,1);catalogClear();catalogRender();});row.append(remove);box.append(row);
+      const remove = document.createElement('button');
+      remove.textContent = '×';
+      remove.title = `Remove ${part.id} option ${index + 1}`;
+      remove.setAttribute('aria-label', remove.title);
+      remove.disabled = part.options.length === 1;
+      remove.addEventListener('click', () => {
+        part.options.splice(index, 1);
+        catalogClear();
+        catalogRender(partIndex, Math.min(index, part.options.length - 1));
+      });
+      row.append(remove);
+      box.append(row);
     });
-    const add=document.createElement('button');add.textContent='Add option';add.setAttribute('aria-label',`Add option for ${part.id}`);add.disabled=part.options.length>=4;add.addEventListener('click',()=>{part.options.push({tolerance:'1/100',cost:'1'});catalogClear();catalogRender();});box.append(add);root.append(box);
+    const add = document.createElement('button');
+    add.textContent = 'Add option';
+    add.setAttribute('aria-label', `Add option for ${part.id}`);
+    add.disabled = part.options.length >= 4;
+    add.addEventListener('click', () => {
+      part.options.push({tolerance: '1/100', cost: '1'});
+      catalogClear();
+      catalogRender(partIndex, part.options.length - 1);
+    });
+    box.append(add);
+    root.append(box);
   });
+  target?.focus();
 }
 function catalogAccept(value){
   catalogClear('Ready to search.');catalogState.request=clone(value);
   const name='minimum_dnl_lsb' in value?'minimum_dnl_lsb':'minimum_step_volts',design=value.design;
   $('catalog-threshold-label').textContent=name==='minimum_dnl_lsb'?'Minimum DNL / ideal LSB':'Minimum step / V';
+  $('catalog-options').open = false;
+  $('catalog-target-help').textContent = name === 'minimum_dnl_lsb'
+    ? '−1 ideal LSB allows flat steps. Use a DNL threshold above −1 to require an increase.'
+    : 'A minimum of 0 V allows flat steps. Use a positive threshold to require an increase.';
   $('catalog-threshold').value=value[name];$('catalog-design-note').textContent=`Snapshot: ${design.title} · ${design.bits} bits · Vref ${design.vref} V. Resistor nominal values are taken from this snapshot.`;$('catalog-editor').hidden=false;catalogRender();controls();
 }
-function catalogLoad(design){
-  catalogAccept({format:'ladderproof.catalog.v1',design:clone(design),minimum_step_volts:'1/5',catalog:design.resistors.map(r=>({id:r.id,options:[{tolerance:'1/10',cost:'0'},{tolerance:'1/100',cost:'1'}]}))});
-  $('catalog-limit').value='128';
+function catalogLoad(design, example = false) {
+  const loose = example ? '1/10' : '1/20';
+  catalogAccept({
+    format: 'ladderproof.catalog.v1', design: clone(design), minimum_step_volts: example ? '1/5' : '0',
+    catalog: design.resistors.map(r => ({
+      id: r.id, options: [{tolerance: loose, cost: '0'}, {tolerance: '1/100', cost: '1'}]
+    }))
+  });
+  $('catalog-design-note').textContent += ` The starting options replace interval bounds with ±${example ? '10' : '5'}% at zero cost or ±1% at one unit per part.`;
+  $('catalog-limit').value = '4096';
 }
 function catalogRequest(){
   const value=clone(catalogState.request);
@@ -107,7 +165,7 @@ function catalogRequest(){
   return value;
 }
 $('catalog-use-design').addEventListener('click',()=>{try{catalogLoad(designFromEditor());}catch(error){message(error.message,true);}});
-$('catalog-example').addEventListener('click',async()=>{const revision=beginLoading('Preparing the 2-bit catalog example…'),catalogRevision=catalogState.revision;const ownsResult=()=>{if(revision!==state.revision)return false;if(catalogRevision!==catalogState.revision){state.loading=false;controls();message('Catalog changed. The older example was not applied.');return false;}return true;};try{const d=await request('/api/design',{bits:2,tolerance:'1/10',vref:'1'});if(!ownsResult())return;state.loading=false;controls();catalogLoad(d);message('Catalog example ready; current design remains available.');}catch(error){if(ownsResult())loadingFailure(revision,error);}});
+$('catalog-example').addEventListener('click',async()=>{const revision=beginLoading('Preparing the 2-bit catalog example…'),catalogRevision=catalogState.revision;const ownsResult=()=>{if(revision!==state.revision)return false;if(catalogRevision!==catalogState.revision){state.loading=false;controls();message('Catalog changed. The older example was not applied.');return false;}return true;};try{const d=await request('/api/design',{bits:2,tolerance:'1/10',vref:'1'});if(!ownsResult())return;state.loading=false;controls();catalogLoad(d, true);message('Catalog example ready; current design remains available.');}catch(error){if(ownsResult())loadingFailure(revision,error);}});
 $('catalog-open').addEventListener('click',()=>$('catalog-file').click());
 $('catalog-file').addEventListener('change',async event=>{
   const file=event.target.files[0];event.target.value='';if(!file||state.pending||state.loading)return;
@@ -130,17 +188,70 @@ $('catalog-save').addEventListener('click',async()=>{
   }catch(error){if(revision===catalogState.revision&&designRevision===state.revision)message(error.message,true);}
 });
 for(const id of ['catalog-threshold','catalog-limit'])$(id).addEventListener('input',()=>catalogClear());
-$('catalog-search').addEventListener('click',()=>{if(!catalogState.request||state.pending||state.loading)return;catalogClear('Searching the finite catalog…');const req=catalogRequest();const limit=Number($('catalog-limit').value);const focus=beginCatalogFocus($('catalog-search'));run('catalog',{request:req,max_designs:limit},result=>{
-  catalogState.result=result;$('catalog-result').hidden=false;const summary=$('catalog-summary'),selection=$('catalog-selection');selection.replaceChildren();$('catalog-choose').hidden=result.status!=='optimal';$('catalog-selection-help').hidden=result.status!=='optimal';
-  if(result.status==='optimal'){
-    summary.textContent=`Optimal in this finite catalog · cost ${result.selection.cost} units · ${result.work.verified_designs} of ${result.work.total_designs} combinations verified in cost order.`;
-    result.selection.indices.forEach((index,i)=>{const option=result.request.catalog[i].options[index],line=document.createElement('div');line.className='catalog-choice';line.textContent=`${result.request.catalog[i].id}: ±${option.tolerance} of nominal · cost ${option.cost}`;selection.append(line);});
-    const line=document.createElement('div');line.className='catalog-choice';line.textContent=`Verified minimum step: ${result.selection.certificate.results.worst_transition.step} V`;selection.append(line);
-    $('catalog-status').textContent='Search complete. The first feasible combination in exact cost order is optimal within the declared catalog.';
-  }else if(result.status==='infeasible'){summary.textContent=`No listed combination meets the threshold. All ${result.work.total_designs} combinations were checked.`;$('catalog-status').textContent='Complete: finite catalog exhausted.';}
-  else{summary.textContent=`Search unfinished after ${result.work.verified_designs} verified combinations. No optimality or infeasibility conclusion.`;$('catalog-status').textContent=`Stopped: ${result.reason || 'work limit'}. Increase limits or simplify the catalog and retry.`;}
-  message($('catalog-status').textContent);finishCatalogFocus(focus,$('catalog-summary'));
-});});
+function showSelection(result, selection) {
+  const groups = new Map();
+  result.selection.indices.forEach((index, i) => {
+    const part = result.request.catalog[i], option = part.options[index];
+    const key = option.tolerance + '|' + option.cost;
+    if (!groups.has(key)) groups.set(key, {option, parts: []});
+    groups.get(key).parts.push(part.id);
+  });
+  const table = document.createElement('table');
+  table.className = 'allocation';
+  const caption = document.createElement('caption');
+  caption.textContent = 'Selected parts by tolerance and cost';
+  const headings = document.createElement('tr');
+  for (const name of ['Parts', '± fraction', 'Cost each']) {
+    const cell = document.createElement('th');
+    cell.scope = 'col';
+    cell.textContent = name;
+    headings.append(cell);
+  }
+  table.append(caption, headings);
+  for (const {option, parts} of groups.values()) {
+    const row = document.createElement('tr');
+    for (const value of [parts.join(', '), option.tolerance, option.cost]) {
+      const cell = document.createElement('td');
+      cell.textContent = value;
+      row.append(cell);
+    }
+    table.append(row);
+  }
+  const witness = result.selection.certificate.results.worst_transition;
+  const step = document.createElement('p');
+  step.className = 'catalog-step';
+  step.textContent = `Minimum step at ${witness.from} → ${witness.to} · ${witness.step} V (≈ ${display(witness.step)} V)`;
+  selection.append(table, step);
+}
+$('catalog-search').addEventListener('click', () => {
+  if (!catalogState.request || state.pending || state.loading) return;
+  catalogClear('Searching the finite catalog…');
+  const req = catalogRequest(), limit = Number($('catalog-limit').value);
+  const focus = beginCatalogFocus($('catalog-search'));
+  run('catalog', {request:req, max_designs:limit}, result => {
+    catalogState.result = result;
+    $('catalog-result').hidden = false;
+    const summary = $('catalog-summary'), selection = $('catalog-selection');
+    selection.replaceChildren();
+    $('catalog-choose').hidden = $('catalog-selection-help').hidden = result.status !== 'optimal';
+    const {verified_designs:full, rejected_by_witness:rejected = 0, total_designs:total} = result.work;
+    const count = full + rejected;
+    const detail = `${full} fully enumerated. ${rejected} rejected by an independently checked step.`;
+    if (result.status === 'optimal') {
+      summary.textContent = `Optimal in this finite catalog · cost ${result.selection.cost} units · ${count} of ${total} combinations checked. ${detail}`;
+      showSelection(result, selection);
+      $('catalog-status').textContent = 'Search complete. This is the first feasible choice in exact cost order.';
+    } else if (result.status === 'infeasible') {
+      summary.textContent = `No listed combination meets the threshold. All ${total} combinations were checked. ${detail}`;
+      $('catalog-status').textContent = 'Complete: finite catalog exhausted.';
+    } else {
+      summary.textContent = `Search unfinished after ${count} checked combinations. ${detail} No optimality or infeasibility conclusion.`;
+      $('catalog-status').textContent = `Stopped: ${result.reason || 'work limit'}. Increase the design limit, remove options or try a longer CLI deadline.`;
+    }
+    message($('catalog-status').textContent);
+    finishCatalogFocus(focus, summary);
+  });
+});
 $('catalog-cancel').addEventListener('click',()=>{const focus=beginCatalogFocus($('catalog-cancel'));catalogClear('Search cancelled. No optimality or infeasibility conclusion.');message('Cancelled. Current design and any existing certificate retained.');if(focus&&!focus.moved&&document.hasFocus()&&(document.activeElement===document.body||document.activeElement===focus.origin))$('catalog-search').focus();});
 $('catalog-choose').addEventListener('click',()=>{if(!catalogState.result||state.pending||state.loading)return;const selection=clone(catalogState.result);const focus=beginCatalogFocus($('catalog-choose'));$('catalog-status').textContent='Independently verifying the selection…';run('choose',{selection},certificate=>{acceptDesign(certificate.design);showCertificate(certificate,true);$('catalog-status').textContent='Selected certificate independently verified. Export it or retain it as a comparison baseline above.';finishCatalogFocus(focus,$('result-heading'));});});
 defaults(6);

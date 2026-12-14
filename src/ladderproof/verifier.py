@@ -4,26 +4,39 @@ This module deliberately imports no solver or result-aggregation implementation.
 It reuses only the admitted-input parser and resource boundary.
 """
 from fractions import Fraction
+from math import lcm
+from itertools import product
 from .budget import Budget
 from .design import parse_design
 from .errors import Invalid, VerificationError
 
 
+def _thevenin(bits, values):
+    """Reduce from the termination, using a common denominator for R and V.
+
+    Scale resistances (not conductances) to integers. For a right-hand
+    equivalent R=N/D and voltage V=W/D, the path via S has resistance
+    (S*D+N)/D. Parallel combination with branch B gives the recurrence below.
+    W is a vector of source contributions, most significant first.
+    """
+    unit = lcm(*(r.denominator for r in values))
+    ohms = [r.numerator * (unit // r.denominator) for r in values]
+    branch, termination = ohms[bits - 1], ohms[-1]
+    numerator = branch * termination
+    denominator = branch + termination
+    weights = [termination]
+    for node in range(bits - 2, -1, -1):
+        path = ohms[bits + node] * denominator + numerator
+        branch = ohms[node]
+        weights = [path] + [branch * w for w in weights]
+        numerator = branch * path
+        denominator = branch * denominator + path
+    return weights, denominator
+
+
 def _reduce(bits, values):
-    # Last bit branch and termination are two voltage sources in parallel.
-    # Walk leftward, replacing the right-hand ladder by its Thevenin source.
-    branch=values[bits-1]; termination=values[-1]
-    equivalent=branch*termination/(branch+termination)
-    coefficients=[Fraction(0)]*bits
-    coefficients[-1]=termination/(branch+termination)
-    for node in range(bits-2,-1,-1):
-        path=values[bits+node]+equivalent
-        branch=values[node]
-        divisor=branch+path
-        coefficients=[weight*branch/divisor for weight in coefficients]
-        coefficients[node]=path/divisor
-        equivalent=branch*path/divisor
-    return coefficients
+    weights, denominator = _thevenin(bits, values)
+    return [Fraction(w, denominator) for w in weights]
 
 
 def _code_values(coefficients, reference):
@@ -68,34 +81,48 @@ def verify(certificate, *, budget=None):
     if type(certificate['corner_count']) is not int or certificate['corner_count']!=design.corner_count:
         raise VerificationError('corner count does not cover the complete independent interval box')
     n=design.bits; count=1<<n
-    lower_codes=[None]*count; upper_codes=[None]*count; lower_masks=[None]*count; upper_masks=[None]*count
-    lower_steps=[None]*(count-1); upper_steps=[None]*(count-1); low_step_masks=[None]*(count-1); high_step_masks=[None]*(count-1)
-    uncertain=[i for i,r in enumerate(design.resistors) if r.lo!=r.hi]
-    worst_values=None; worst_mask=None; worst_index=None; smallest=None
-    for mask in range(1<<len(uncertain)):
+    lower = [None] * (2 * count - 1)
+    upper = lower.copy()
+    uncertain = [i for i,r in enumerate(design.resistors) if r.lo != r.hi]
+    for mask in range(1 << len(uncertain)):
         budget.check()
-        resistances=[r.lo for r in design.resistors]
+        resistances = [r.lo for r in design.resistors]
         for place,index in enumerate(uncertain):
-            resistances[index]=design.resistors[index].hi if mask & (1<<place) else design.resistors[index].lo
-        values=_code_values(_reduce(n,resistances),design.vref)
-        for code,value in enumerate(values):
-            if lower_codes[code] is None or value<lower_codes[code]: lower_codes[code]=value; lower_masks[code]=mask
-            if upper_codes[code] is None or value>upper_codes[code]: upper_codes[code]=value; upper_masks[code]=mask
-        for code in range(count-1):
-            step=values[code+1]-values[code]
-            if lower_steps[code] is None or step<lower_steps[code]: lower_steps[code]=step; low_step_masks[code]=mask
-            if upper_steps[code] is None or step>upper_steps[code]: upper_steps[code]=step; high_step_masks[code]=mask
+            if mask & (1 << place):
+                resistances[index] = design.resistors[index].hi
+
+        # Direct sums, then all adjacent differences, including repeated carries.
+        # Reference is a fixed positive factor, applied after comparing ratios.
+        weights, divisor = _thevenin(n, resistances)
+        values = list(map(sum, product(*((0, w) for w in weights))))
+        values.extend([b - a for a, b in zip(values, values[1:])])
+        for i, value in enumerate(values):
+            old = lower[i]
+            if old is None or value * old[1] < divisor * old[0]:
+                lower[i] = value, divisor, mask
+            old = upper[i]
+            if old is None or value * old[1] > divisor * old[0]:
+                upper[i] = value, divisor, mask
     budget.check()
-    # Solver's stable tie convention: lowest transition code, then lowest mask.
-    worst_index=min(range(count-1),key=lambda i:lower_steps[i]); worst_mask=low_step_masks[worst_index]
-    resistances=[r.lo for r in design.resistors]
+    low = [Fraction(x, y) * design.vref for x, y, _ in lower]
+    high = [Fraction(x, y) * design.vref for x, y, _ in upper]
+    smallest = min(low[count:])
+    position = low.index(smallest, count)
+    worst_index = position - count
+    worst_mask = lower[position][2]
+    resistances = [r.lo for r in design.resistors]
     for place,index in enumerate(uncertain):
-        if worst_mask & (1<<place): resistances[index]=design.resistors[index].hi
-    worst_values=_code_values(_reduce(n,resistances),design.vref)
-    smallest=lower_steps[worst_index]
+        if worst_mask & (1 << place):
+            resistances[index] = design.resistors[index].hi
+    worst_values = _code_values(_reduce(n, resistances), design.vref)
+
+    def record(i):
+        return {'min':str(low[i]), 'max':str(high[i]),
+                'min_corner':lower[i][2], 'max_corner':upper[i][2]}
+
     expected={'nominal':[str(v) for v in _code_values(_reduce(n,[r.nominal for r in design.resistors]),design.vref)],
-              'codes':[{'code':i,'min':str(lower_codes[i]),'max':str(upper_codes[i]),'min_corner':lower_masks[i],'max_corner':upper_masks[i]} for i in range(count)],
-              'steps':[{'from':i,'to':i+1,'min':str(lower_steps[i]),'max':str(upper_steps[i]),'min_corner':low_step_masks[i],'max_corner':high_step_masks[i]} for i in range(count-1)],
+              'codes':[{'code':i, **record(i)} for i in range(count)],
+              'steps':[{'from':i,'to':i+1, **record(i+count)} for i in range(count-1)],
               'nondecreasing':smallest>=0,
               'worst_transition':{'from':worst_index,'to':worst_index+1,'step':str(smallest),'corner':worst_mask,
                     'from_voltage':str(worst_values[worst_index]),'to_voltage':str(worst_values[worst_index+1]),

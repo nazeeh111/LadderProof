@@ -2,6 +2,68 @@
 
 The admitted mathematics, core implementation and application failure paths received separate local reviews. The result is bounded to the ideal static unloaded R-2R model in [model.md](model.md); neither review nor numerical agreement establishes physical-device behavior.
 
+## Six-bit catalog
+
+For [the six-bit request](../examples/six-bit-catalog.json), the exact cost
+order reaches the first feasible design at position 764 of 4,096. The initial
+and winning candidates each require two passes over 4,096 corners. The 763
+subsequent candidates each incur a two-solve witness check, including the
+inconclusive one on the winner. The total is **17,910 reserved corner solves**.
+Complete enumeration of every candidate through the same position would
+reserve **6,258,688**. That second figure is arithmetic, not a timed run.
+The CLI's maximum permitted corner budget is 2,097,152.
+
+[The regression test](../tests/test_exact_search.py) also solves the circuit
+by propagating current from the output toward the termination. For every
+cheaper or earlier tied assignment it checks a negative 31 → 32 step at
+the upper endpoints for B0, S3, S4 and T and lower endpoints elsewhere.
+The two independent certificate passes verify all bounds on the winner.
+The same test file checks the two archived certificates field by field and
+nonuniform rational intervals across all supported bit counts.
+
+### Reproduce the timing comparison
+
+Local CPython 3.14.7 on arm64 macOS, three runs per revision, no profiler.
+The table gives median process CPU seconds for the archived six-bit ±5%
+design. Each pair used fresh interpreters with alternating revision order.
+CPU time excludes time waiting for resources on a shared machine.
+
+| Operation | [Earlier revision](https://github.com/nazeeh111/LadderProof/commit/4548e0a04b386f5f6f75edc8f5d0a4317477b59f) | Integer kernels |
+| --- | ---: | ---: |
+| Analyze | 2.951 s | 0.209 s |
+| Independently verify | 2.701 s | 0.405 s |
+
+Run once per trial in each source checkout. Use the same Python version.
+
+```sh
+PYTHONPATH=src python3 - <<'PY'
+import json, time
+from pathlib import Path
+from ladderproof import analyze, verify, Budget
+saved = json.loads(Path("examples/six-bit-five-percent.certificate.json").read_text())
+for operation, value in [(analyze, saved["design"]), (verify, saved)]:
+    start = time.process_time()
+    result = operation(value, budget=Budget(seconds=120))
+    print(operation.__name__, time.process_time() - start)
+    if operation is analyze:
+        assert result == saved
+    else:
+        assert result["worst_transition"] == saved["results"]["worst_transition"]
+PY
+```
+
+The earlier search hit the default 30-second deadline during its first
+candidate on this host. The new [six-bit search](../README.md#run-the-six-bit-search)
+completed in a local run in 7.9 seconds of wall time. Timings depend on
+hardware and load. Different catalogs can need more complete passes.
+
+The production client passed DOM-adapter tests for the six-bit defaults,
+selection grouping and option focus. The HTTP handler processed recorded
+in-memory requests with real spawned workers for analysis, catalog selection,
+independent replay and comparison. Local TCP binding was denied and the
+browser could not render this revision. The screenshots and hosted runs
+below refer to earlier revisions.
+
 ## Executed checks for 0.1.0
 
 - **Python 3.14.7 source suite:** all 22 tests passed with real loopback HTTP and spawned workers. The suite covers exact analytic and nonuniform ladders, six-bit positive/decreasing interval cases, same-assignment witnesses, complete independent verification, forged/missing/type-spoofed claims, strict bounded inputs, cancellation/deadlines, atomic CLI exports, strict JSON imports and the actual analyze/verify/compare service journey.
@@ -17,7 +79,7 @@ On October 2, 2026, Chromium 151 on macOS captured the actual certificate downlo
 
 The rendered application was checked at 390 and 1,440 pixels. At phone width, result panels now shrink within the page while the circuit diagram and chart scroll inside their own containers. Chart labels retain at least their 10-pixel design size. Analysis, import, export and keyboard chart selection remained usable; the page had no horizontal overflow or observed runtime errors in this workflow. This is source-application evidence, separate from the earlier installed-wheel and native-browser checks.
 
-The nodal solver uses exact Gaussian elimination. The verifier independently reconstructs the ladder using backward Thevenin reductions, then re-enumerates every admitted corner and computes every code/transition bound. They share only the declared-input contract and resource limits, so this is independent circuit/result reconstruction rather than wholly independent input policy. No ngspice or physical comparison was run.
+That release used exact Gaussian elimination. The verifier independently reconstructs the ladder using backward Thevenin reductions, then re-enumerates every admitted corner and computes every code/transition bound. They share only the declared-input contract and resource limits, so this is independent circuit/result reconstruction rather than wholly independent input policy. No ngspice or physical comparison was run.
 
 ## Post-tag current-main CI evidence (2026-10-24)
 

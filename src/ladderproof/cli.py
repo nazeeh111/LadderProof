@@ -100,10 +100,16 @@ def main(argv=None):
             if args.command=='catalog':
                 payload.update(max_designs=args.max_designs,max_corner_solves=args.max_corner_solves)
             result=execute(args.command,payload,budget=budget)
-        if args.command=="catalog" and result["status"]=="unfinished" and args.output is not None and args.output.exists():
-            raise Refused('catalog search unfinished; existing output preserved; use a fresh path or stdout for the unfinished report')
-        write_json(result,args.output,args.force)
-        return 3 if args.command=="catalog" and result["status"]=="unfinished" else 0
+        if args.command == 'catalog' and result['status'] == 'unfinished':
+            # Even if another process creates the file during publication,
+            # an unfinished report must never replace it, including with --force.
+            try:
+                write_json(result, args.output, force=False)
+            except (FileExistsError, Invalid) as exc:
+                raise Refused('catalog search unfinished; existing output preserved; use a fresh path or stdout for the unfinished report') from exc
+            return 3
+        write_json(result, args.output, args.force)
+        return 0
     except VerificationError as exc: status,code,message='invalid-certificate',1,str(exc)
     except Refused as exc: status,code,message='refused',3,str(exc)
     except (Invalid,OSError) as exc: status,code,message='invalid-input',2,str(exc)

@@ -72,6 +72,24 @@ class CLITests(unittest.TestCase):
 
 
 class PublicationInterruptionTests(unittest.TestCase):
+    def test_unfinished_catalog_cannot_replace_a_concurrent_writer(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        from unittest.mock import patch
+        from ladderproof.cli import main
+        create = tempfile.mkstemp
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'result.json'
+            def concurrent_write(*args, **kwargs):
+                out.write_text('another writer')
+                return create(*args, **kwargs)
+            request = ROOT / 'examples/tolerance-catalog.json'
+            with patch('ladderproof.cli.tempfile.mkstemp', side_effect=concurrent_write), redirect_stderr(StringIO()):
+                code = main(['catalog', str(request), '--max-designs', '1', '--output', str(out), '--force'])
+            self.assertEqual(code, 3)
+            self.assertEqual(out.read_text(), 'another writer')
+            self.assertEqual(list(out.parent.glob('.ladderproof-*')), [])
+
     def test_interrupt_after_atomic_replace_reports_destination_uncertainty(self):
         from contextlib import redirect_stderr
         from io import StringIO
