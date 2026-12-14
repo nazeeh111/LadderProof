@@ -46,8 +46,9 @@ The original intervals remain in the request as baseline context, not constraint
 on the replacement catalog. This is not matched/correlated manufacturing yield.
 
 There are at most 4096 combinations. Enumeration sorts exact additive cost, then
-original zero-based option indices lexicographically in resistor order. Each
-admitted candidate is completely analyzed and independently verified. The first
+original zero-based option indices lexicographically in resistor order. A candidate
+can be rejected by one [independently checked failing step](model.md#eliminating-a-catalog-choice).
+Every selection is completely analyzed and independently verified. The first
 verified candidate whose exact minimum step meets the inclusive threshold proves
 minimum cost within this catalog; no global continuous/physical optimum is claimed.
 The DNL threshold is converted exactly by `(DNL+1)*Vref/2^bits`. Negative/zero
@@ -61,12 +62,19 @@ cost selection; `infeasible` means every finite catalog combination was checked.
 and no infeasibility/optimality claim. Cost ordering finds the optimum at the first
 feasible result, so no earlier feasible incumbent needs to be discarded.
 
-`max_designs` is 1–4096; `max_corner_solves` is 1–2097152 and reserves twice each
-candidate's corner count before starting, for producer and independent verifier.
-Counts reserve whole attempts, including an interrupted attempt. Nominal/witness
-recomputations are bounded additional work (four circuit evaluations per attempted
-design); they are not corner-enumeration counts. The shared cooperative operation
-budget remains at most 120 seconds; HTTP retains its existing process limit.
+`max_designs` is 1–4096. `max_corner_solves` is 1–2097152. Each witness
+probe reserves two solves. Each complete attempt reserves twice the candidate's
+corner count, covering producer and verifier. An inconclusive probe can therefore
+cost two extra solves. If only the complete pass fits, the probe is skipped.
+Reservations include interrupted work. Nominal and witness recomputation add
+four bounded circuit evaluations per complete attempt outside these counts.
+
+In `work`, `attempted_designs` counts candidates entered, `verified_designs`
+counts complete certificate replays, and `rejected_by_witness` counts
+independently confirmed single-step rejections. Older v1 records omit this
+last field, equivalent to zero. A probe never certifies a passing design.
+The shared cooperative deadline remains at most 120 seconds. The HTTP worker
+has a 30-second limit.
 
 `chosen_certificate(result, budget=Budget())` bounds and detaches the imported
 record, recomputes selected option ranges/cost and independently verifies its
@@ -86,5 +94,4 @@ HTTP `/api/jobs` also accepts `operation: "catalog"`, `request` and optional
 `max_designs` / `max_corner_solves`, or `operation: "choose"` and `selection`.
 Job `state: "complete"` means the operation returned: inspect the catalog result's
 own status for search completion. A killed/cancelled process never returns a
-selection. There is no new browser control; existing certificate import accepts
-the exported chosen certificate.
+selection. The browser can search, recheck a selection and import the exported certificate.

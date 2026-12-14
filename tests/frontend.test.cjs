@@ -205,3 +205,48 @@ test('an old example error cannot end a newer design load',async()=>{
   const app=setup();await sleep(0);app.evaluate('catalogLoad(state.design)');let oldResponse,newResponse;app.handle(r=>r.body.tolerance==='1/10'?new Promise(resolve=>oldResponse=resolve):new Promise(resolve=>newResponse=resolve));
   app.nodes['catalog-example'].click();await sleep(0);app.nodes.cancel.click();app.nodes.bits.value='5';app.nodes.bits.emit('change');await sleep(0);oldResponse({_error:'old request failed'});await sleep(0);assert.equal(app.evaluate('state.loading'),true);assert.equal(app.nodes.analyze.disabled,true);assert.doesNotMatch(app.nodes.status.textContent,/old request failed/);newResponse(copy(certificate.design));await sleep(0);assert.equal(app.evaluate('state.loading'),false);
 });
+
+test('current design starts with an attainable target and distinguishes counterexamples', async () => {
+  const app = setup();
+  await sleep(0);
+  app.nodes['catalog-use-design'].click();
+  const example = JSON.parse(fs.readFileSync(path.join(root,'examples/six-bit-catalog.json'),'utf8'));
+  // The current editor's ±1% intervals remain in the request as baseline context.
+  example.design = copy(certificate.design);
+  assert.deepEqual(JSON.parse(app.evaluate('JSON.stringify(catalogRequest())')), example);
+  assert.equal(app.nodes['catalog-limit'].value, '4096');
+  assert.match(app.nodes['catalog-target-help'].textContent, /flat steps/);
+  const result = {
+    status:'optimal', request:example,
+    work:{verified_designs:2, rejected_by_witness:762, total_designs:4096},
+    selection:{indices:[1,1,0,0,0,0,1,1,0,0,0,0], cost:'4',
+      certificate:{results:{worst_transition:{from:31,to:32,step:'151177027/78625532039'}}}}
+  };
+  app.handle(req => req.url === '/api/jobs' ? {id:'six'} : {state:'complete', result});
+  app.nodes['catalog-search'].click();
+  await sleep(230);
+  assert.equal(app.requests.find(r => r.url==='/api/jobs').body.max_designs, 4096);
+  assert.match(app.nodes['catalog-summary'].textContent, /764 of 4096.+2 fully enumerated.+762 rejected/);
+  const [table,step] = app.nodes['catalog-selection'].children;
+  assert.equal(table.children[2].children[0].textContent, 'B0, B1, S0, S1');
+  assert.equal(table.children[2].children[1].textContent, '1/100');
+  assert.match(step.textContent, /151177027\/78625532039 V/);
+});
+
+test('adding and removing a catalog option keeps focus with that part', async () => {
+  const app = setup();
+  await sleep(0);
+  app.nodes['catalog-use-design'].click();
+  const parts = app.nodes['catalog-parts'];
+  const proto = Object.getPrototypeOf(parts);
+  let focus;
+  proto.focus = function () { focus = this.attributes['aria-label']; };
+  try {
+    parts.children[2].children.at(-1).click();
+    assert.equal(focus,'B2 option 3 Tolerance / fraction');
+    parts.children[2].children.at(-2).children.at(-1).click();
+    assert.equal(focus,'B2 option 2 Tolerance / fraction');
+  } finally {
+    delete proto.focus;
+  }
+});

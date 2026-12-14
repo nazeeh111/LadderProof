@@ -1,12 +1,12 @@
-"""Bounded finite tolerance selection, outside the unchanged circuit kernels."""
-from dataclasses import dataclass
+"""Bounded finite tolerance selection with independently checked rejection."""
+from dataclasses import dataclass, replace
 from fractions import Fraction as F
-from itertools import product
+from math import prod
 from .budget import Budget
-from .design import checked_design, rational
-from .errors import Invalid, Refused
-from .solver import analyze
-from .verifier import verify
+from .design import Design, checked_design, rational
+from .errors import Invalid, Refused, VerificationError
+from .solver import analyze, _weights
+from .verifier import verify, _thevenin
 
 FORMAT = 'ladderproof.catalog.v1'
 RESULT = 'ladderproof.catalog-result.v1'
@@ -14,10 +14,11 @@ RESULT = 'ladderproof.catalog-result.v1'
 
 @dataclass(frozen=True)
 class Catalog:
-    design: object
+    design: Design
     options: tuple
     threshold_name: str
     threshold: F
+    ranges: tuple
 
     def to_dict(self):
         return {'format': FORMAT, 'design': self.design.to_dict(),
@@ -32,12 +33,8 @@ class Catalog:
         return (self.threshold + 1) * self.design.vref / (1 << self.design.bits)
 
     def candidate(self, indices):
-        data = self.design.to_dict()
-        for resistor, options, index in zip(data['resistors'], self.options, indices):
-            tolerance = options[index][0]
-            nominal = F(resistor['nominal'])
-            resistor.update(min=str(nominal*(1-tolerance)), max=str(nominal*(1+tolerance)))
-        return checked_design(data)
+        parts = tuple(options[i] for options, i in zip(self.ranges, indices))
+        return replace(self.design, resistors=parts)
 
 
 def _limit(value, name, maximum):
@@ -61,6 +58,7 @@ def parse_catalog(value):
     if not isinstance(raw,list) or len(raw) != len(design.resistors):
         raise Invalid('catalog requires every resistor in design order')
     options = []
+    ranges = []
     count = 1
     for resistor,item in zip(design.resistors,raw):
         if not isinstance(item,dict) or set(item) != {'id','options'} or item['id'] != resistor.id:
@@ -69,6 +67,7 @@ def parse_catalog(value):
         if not isinstance(choices,list) or not 1 <= len(choices) <= 4:
             raise Invalid('each resistor requires one through four options')
         parsed = []
+        parts = []
         for choice in choices:
             if not isinstance(choice,dict) or set(choice) != {'tolerance','cost'}:
                 raise Invalid('each option requires only tolerance and cost')
@@ -80,12 +79,33 @@ def parse_catalog(value):
             data = design.to_dict()
             index = len(options)
             data['resistors'][index].update(min=str(resistor.nominal*(1-tolerance)),max=str(resistor.nominal*(1+tolerance)))
-            checked_design(data)
+            parts.append(checked_design(data).resistors[index])
             parsed.append((tolerance,cost))
+        ranges.append(tuple(parts))
         options.append(tuple(parsed)); count *= len(parsed)
         if count > 4096:
             raise Invalid('catalog exceeds 4096 combinations')
-    return Catalog(design,tuple(options),name,threshold)
+    return Catalog(design, tuple(options), name, threshold, tuple(ranges))
+
+
+def _fails_at(design, probe, minimum):
+    """Try an adverse transition again at the new candidate's own endpoints."""
+    high, code = probe
+    values = [r.hi if upper else r.lo for r, upper in zip(design.resistors, high)]
+    weights, divisor = _weights(design.bits, values)
+    # The rising bit and all falling lower bits give one exact adjacent step.
+    bit = design.bits - (code ^ (code + 1)).bit_length()
+    delta = weights[bit] - sum(weights[bit + 1:])
+
+    # Independently reconstruct both codes by direct binary source selection.
+    terms, divisor2 = _thevenin(design.bits, values)
+
+    def output(k):
+        return sum(w for i, w in enumerate(reversed(terms)) if k & (1 << i))
+
+    if delta * divisor2 != (output(code + 1) - output(code)) * divisor:
+        raise VerificationError('independent catalog witness check disagrees')
+    return F(delta, divisor) * design.vref < minimum
 
 
 def search(request, *, budget=None, max_designs=128, max_corner_solves=1_048_576):
@@ -98,32 +118,58 @@ def search(request, *, budget=None, max_designs=128, max_corner_solves=1_048_576
     _limit(max_designs,'max_designs',4096)
     _limit(max_corner_solves,'max_corner_solves',2_097_152)
     catalog = parse_catalog(request)
-    ordered = sorted((sum((options[i][1] for options,i in zip(catalog.options,indices)),F(0)),indices)
-                     for indices in product(*(range(len(options)) for options in catalog.options)))
     result = {'format':RESULT, 'request':catalog.to_dict(), 'status':'unfinished', 'optimal':False,
               'reason':None, 'selection':None,
-              'work':{'total_designs':len(ordered),'attempted_designs':0,'verified_designs':0,
-                      'reserved_corner_solves':0,'max_designs':max_designs,'max_corner_solves':max_corner_solves}}
+              'work':{'total_designs':prod(map(len, catalog.options)),
+                      'attempted_designs':0,'verified_designs':0,
+                      'rejected_by_witness':0,'reserved_corner_solves':0,'max_designs':max_designs,'max_corner_solves':max_corner_solves}}
     work = result['work']
+    minimum = catalog.minimum_step
+    probe = None
     try:
+        ordered = [(F(0), ())]
         budget.check()
-        for cost,indices in ordered:
+        for options in catalog.options:
+            ordered = [(cost + extra, indices + (i,)) for cost, indices in ordered
+                       for i, (_, extra) in enumerate(options)]
+        for cost, indices in sorted(ordered):
             budget.check()
             design = catalog.candidate(indices)
-            # Reserve both independent passes before admitting one candidate.
             needed = 2 * design.corner_count
-            if work['attempted_designs'] >= max_designs or work['reserved_corner_solves'] + needed > max_corner_solves:
+            remaining = max_corner_solves - work['reserved_corner_solves']
+            if work['attempted_designs'] >= max_designs or remaining < 2:
+                result['reason'] = 'work-limit'
+                return result
+            # A probe can only reject. Avoid consuming the last complete pass.
+            try_probe = probe is not None and (remaining < needed or remaining >= needed + 2)
+            if not try_probe and remaining < needed:
                 result['reason'] = 'work-limit'
                 return result
             work['attempted_designs'] += 1
+            if try_probe:
+                work['reserved_corner_solves'] += 2
+                failed = _fails_at(design, probe, minimum)
+                budget.check()
+                if failed:
+                    work['rejected_by_witness'] += 1
+                    continue
+                if remaining < needed:
+                    result['reason'] = 'work-limit'
+                    return result
             work['reserved_corner_solves'] += needed
             certificate = analyze(design,budget=budget)
             checked = verify(certificate,budget=budget)
             work['verified_designs'] += 1
-            if F(checked['worst_transition']['step']) >= catalog.minimum_step:
+            witness = checked['worst_transition']
+            if F(witness['step']) >= minimum:
                 result.update(status='optimal',optimal=True,reason='first-feasible-in-cost-order',
                               selection={'indices':list(indices),'cost':str(cost),'certificate':certificate})
                 return result
+            # Positions in a corner mask change when tolerances become zero.
+            # Retain physical resistor directions instead of the integer mask.
+            high = tuple(r.hi == F(item['value']) for r, item in
+                         zip(design.resistors, witness['resistors']))
+            probe = high, witness['from']
         result.update(status='infeasible',reason='exhausted-catalog')
         return result
     except Refused as exc:

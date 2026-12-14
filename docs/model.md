@@ -27,3 +27,60 @@ A nonnegative complete minimum step establishes nondecreasing static behavior fo
 Sharing an uncertain variable across several resistors changes the coordinate update and can introduce interior extrema. Changing the matrix between compared states has the same problem. Power is not a fixed linear voltage observable. The application therefore does not apply this theorem to correlated values, changing topology, code-dependent nonideal switches, nonlinear components or resistor power. Gaussian sampling and yield estimation are different questions.
 
 Worst-case enumeration is exponential in uncertain components. Limits are visible and enforced; larger ladders do not fall back to incomplete sampling under the same certificate label.
+
+## Two exact evaluations of one corner
+
+The nodal matrix is tridiagonal. Scale every conductance by the least common
+multiple of the resistance numerators, giving integer conductances. This multiplies
+both sides of the nodal equations by the same positive constant.
+
+Let `b[i]` be branch conductance. Define `e[0] = 0`, `e[i+1]` as the
+conductance of series resistor S_i and `e[n]` as the grounded termination
+conductance. The diagonal is `d[i] = b[i] + e[i] + e[i+1]`. Expansion of
+the trailing principal determinants gives
+
+    M[n+1] = 0,  M[n] = 1
+    M[i] = d[i] M[i+1] − e[i+1]² M[i+2]
+    w[i] = b[i] e[1] … e[i] M[i+1] / M[0]
+
+The empty product for branch 0 equals one. The numerator in the last line
+comes from the cofactor for row zero of the inverse, multiplied by the branch
+conductance. See [Usmani (1994)](https://doi.org/10.1016/0024-3795(94)90414-6).
+Positive definiteness guarantees a positive denominator. When code `c`
+increments, all unchanged bits cancel. If bit `j` rises, the step is
+`Vref × (w[j] − sum(w[j+1:]))`. Only the number of trailing ones matters.
+The producer computes one sample for each carry length at every corner,
+then puts its bounds and masks on each corresponding transition.
+
+The verifier instead scales **resistances** to integers and combines sources
+from the right. At the final branch B and termination T the equivalent
+resistance is BT/(B+T), and the coefficient of the final input is T/(B+T).
+Given the reduced right-hand resistance N/D and vector of input weights W/D,
+a series resistor S gives P = SD + N. Combining with a branch B yields
+
+    N′ = B P,  D′ = B D + P,  W′ = (P, B W).
+
+The verifier sums the enabled source contributions directly for every code and
+differences every consecutive pair. Each implementation compares integer ratios
+by cross multiplication and applies the fixed positive reference to the winners.
+Both visit masks in ascending order and update only on strict improvements.
+
+## Eliminating a catalog choice
+
+A requirement on **every** adjacent step can be disproved by **one** step.
+After a complete search of a candidate finds a violation, remember its transition
+and whether each part is at its upper or lower endpoint. For the next candidate
+use those directions with the **new** endpoints. Fixed parts always take their
+only value. This constructs an admitted assignment even if the number of
+uncertain parts changes.
+
+Compute the step by nodal weights and independently by subtracting two Thevenin
+outputs. Disagreement aborts the search. Agreement on a value strictly below
+the threshold rejects the candidate. Equality or a higher value proves nothing
+about the remaining corners. A candidate may be accepted only after two complete
+passes validate the certificate. Search stops without a conclusion if its
+budget cannot cover the next necessary check.
+
+This shortcut assumes neither that major carry is always worst nor that
+sensitivity signs persist as tolerances change. A poor guess costs two extra
+corner solves. The worst case is still exponential.

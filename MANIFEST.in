@@ -1,5 +1,5 @@
 include README.md LICENSE pyproject.toml MANIFEST.in
-recursive-include docs *.md *.jpg
+recursive-include docs *.md *.jpg *.png *.svg *.csv *.json
 recursive-include examples *.json
 recursive-include tests *.py *.cjs
 recursive-include scripts *.py

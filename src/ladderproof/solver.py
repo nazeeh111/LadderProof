@@ -1,77 +1,105 @@
-"""Exact nodal solution and exhaustive independent-box extrema."""
+"""Exact tridiagonal nodal solution and independent-box extrema."""
 from fractions import Fraction as F
+from math import lcm
+
 from .budget import Budget
 from .design import checked_design
-from .errors import Invalid
 
-CERTIFICATE_FORMAT='ladderproof.certificate.v1'
-ALGORITHM='exact-corners-v1'
+CERTIFICATE_FORMAT = 'ladderproof.certificate.v1'
+ALGORITHM = 'exact-corners-v1'
 
 
 def _weights(bits, resistances):
-    # Reduced symmetric nodal conductance matrix. The inverse's first row
-    # is found by A y = e0; w_i = y_i / B_i gives each input's output weight.
-    matrix=[[F(0) for _ in range(bits+1)] for _ in range(bits)]
-    for i in range(bits): matrix[i][i]+=1/resistances[i]
-    matrix[-1][bits-1]+=1/resistances[-1]
-    for i in range(bits-1):
-        g=1/resistances[bits+i]
-        matrix[i][i]+=g; matrix[i+1][i+1]+=g
-        matrix[i][i+1]-=g; matrix[i+1][i]-=g
-    matrix[0][-1]=F(1)
-    for col in range(bits):
-        pivot=matrix[col][col]
-        if not pivot: raise Invalid('singular model')
-        matrix[col]=[v/pivot for v in matrix[col]]
-        for row in range(bits):
-            if row==col: continue
-            factor=matrix[row][col]
-            if factor: matrix[row]=[a-factor*b for a,b in zip(matrix[row],matrix[col])]
-    return [matrix[i][-1]/resistances[i] for i in range(bits)]
+    """Return integer branch weights and their common positive denominator.
+
+    Scaling all conductances by one factor leaves the node voltages unchanged.
+    The first row of the inverse is a sequence of tridiagonal cofactors.
+    See docs/model.md for the determinant recurrence.
+    """
+    scale = lcm(*(r.numerator for r in resistances))
+    g = [scale // r.numerator * r.denominator for r in resistances]
+    # Include a zero left edge and the grounded termination as the right edge.
+    edge = [0] + g[bits:]
+    minors = [0] * (bits + 2)
+    minors[bits] = 1
+    for i in reversed(range(bits)):
+        diagonal = g[i] + edge[i] + edge[i + 1]
+        minors[i] = diagonal * minors[i + 1] - edge[i + 1]**2 * minors[i + 2]
+
+    path = 1
+    weights = []
+    for i in range(bits):
+        weights.append(g[i] * path * minors[i + 1])
+        path *= edge[i + 1]
+    return weights, minors[0]
 
 
-def _outputs(weights, vref):
-    size=1<<len(weights); values=[F(0)]*size
-    for code in range(1,size):
-        one=code & -code
-        values[code]=values[code-one]+vref*weights[len(weights)-one.bit_length()]
-    return values
+def _outputs(bits, resistances):
+    weights, denominator = _weights(bits, resistances)
+    # Increasing code order. Add a new most significant bit each round.
+    values = [0]
+    for weight in reversed(weights):
+        values.extend([v + weight for v in values])
+    return values, denominator
 
 
 def _assignment(design, mask):
-    values=[r.lo for r in design.resistors]
-    for bit,i in enumerate(design.uncertain):
-        if mask & (1<<bit): values[i]=design.resistors[i].hi
+    values = [r.lo for r in design.resistors]
+    for bit, i in enumerate(design.uncertain):
+        if mask & (1 << bit):
+            values[i] = design.resistors[i].hi
     return values
 
 
 def analyze(design, *, budget=None):
-    budget=budget or Budget()
-    budget.check(); d=checked_design(design)
-    size=1<<d.bits
-    nominal=_outputs(_weights(d.bits,[r.nominal for r in d.resistors]),d.vref)
-    codes=[{'code':i,'min':None,'max':None,'min_corner':None,'max_corner':None} for i in range(size)]
-    steps=[{'from':i,'to':i+1,'min':None,'max':None,'min_corner':None,'max_corner':None} for i in range(size-1)]
+    budget = budget or Budget()
+    budget.check()
+    d = checked_design(design)
+    size = 1 << d.bits
+    # Carry length k gives the same step whenever a code ends in k ones.
+    # The higher bits cancel because the resistor assignment does not change.
+    carries = [(1 << k) - 1 for k in range(d.bits)]
+    low = [None] * (size + d.bits)
+    high = low.copy()
     for mask in range(d.corner_count):
         budget.check()
-        values=_outputs(_weights(d.bits,_assignment(d,mask)),d.vref)
-        for records,samples in ((codes,values),(steps,[b-a for a,b in zip(values,values[1:])])):
-            for record,value in zip(records,samples):
-                if record['min'] is None or value<record['min']:
-                    record['min']=value; record['min_corner']=mask
-                if record['max'] is None or value>record['max']:
-                    record['max']=value; record['max_corner']=mask
+        values, denominator = _outputs(d.bits, _assignment(d, mask))
+        samples = values + [values[i + 1] - values[i] for i in carries]
+        for i, x in enumerate(samples):
+            a, b = low[i], high[i]
+            if a is None or x * a[1] < a[0] * denominator:
+                low[i] = (x, denominator, mask)
+            if b is None or x * b[1] > b[0] * denominator:
+                high[i] = (x, denominator, mask)
+
     budget.check()
-    worst=min(steps,key=lambda s:s['min']); mask=worst['min_corner']
-    assignment=_assignment(d,mask); output=_outputs(_weights(d.bits,assignment),d.vref)
-    witness={'from':worst['from'],'to':worst['to'],'step':str(worst['min']),'corner':mask,
-             'from_voltage':str(output[worst['from']]),'to_voltage':str(output[worst['to']]),
-             'dnl_lsb':str(worst['min']/(d.vref/F(size))-1),
-             'resistors':[{'id':r.id,'value':str(v)} for r,v in zip(d.resistors,assignment)]}
-    for record in codes+steps:
-        record['min']=str(record['min']); record['max']=str(record['max'])
-    result={'nominal':[str(v) for v in nominal],'codes':codes,'steps':steps,
-            'worst_transition':witness,'nondecreasing':F(witness['step'])>=0}
+
+    def bounds(i):
+        x, dx, first = low[i]
+        y, dy, last = high[i]
+        return {'min': str(F(x, dx) * d.vref), 'max': str(F(y, dy) * d.vref),
+                'min_corner': first, 'max_corner': last}
+
+    codes = [{'code': i, **bounds(i)} for i in range(size)]
+    by_carry = [bounds(size + k) for k in range(d.bits)]
+    steps = [{'from': i, 'to': i + 1, **by_carry[(i ^ (i + 1)).bit_length() - 1]}
+             for i in range(size - 1)]
+    worst = min(steps, key=lambda s: F(s['min']))
+    mask = worst['min_corner']
+    assignment = _assignment(d, mask)
+    output, divisor = _outputs(d.bits, assignment)
+    step = F(worst['min'])
+    witness = {
+        'from': worst['from'], 'to': worst['to'], 'step': str(step), 'corner': mask,
+        'from_voltage': str(F(output[worst['from']], divisor) * d.vref),
+        'to_voltage': str(F(output[worst['to']], divisor) * d.vref),
+        'dnl_lsb': str(step * size / d.vref - 1),
+        'resistors': [{'id': r.id, 'value': str(v)} for r, v in zip(d.resistors, assignment)]
+    }
+    values, divisor = _outputs(d.bits, [r.nominal for r in d.resistors])
+    result = {'nominal': [str(F(x, divisor) * d.vref) for x in values],
+              'codes': codes, 'steps': steps, 'worst_transition': witness,
+              'nondecreasing': step >= 0}
     budget.check()
-    return {'format':CERTIFICATE_FORMAT,'algorithm':ALGORITHM,'status':'complete',
-            'design':d.to_dict(),'corner_count':d.corner_count,'results':result}
+    return {'format': CERTIFICATE_FORMAT, 'algorithm': ALGORITHM, 'status': 'complete',
+            'design': d.to_dict(), 'corner_count': d.corner_count, 'results': result}
